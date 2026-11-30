@@ -1,3 +1,6 @@
+import argparse
+from contextlib import ExitStack
+import math
 import serial
 import cv2
 import mediapipe as mp
@@ -10,6 +13,8 @@ from curvature_calculation import finger_curvature
 
 MODEL_PATH = str(Path(__file__).with_name("hand_landmarker.task"))
 ECHO_TIMEOUT_S = 0.25
+VISION_UPDATE_S = 0.05
+VISION_STARTUP_TIMEOUT_S = 15.0
 
 BaseOptions = mp.tasks.BaseOptions
 HandLandmarker = mp.tasks.vision.HandLandmarker
@@ -93,10 +98,66 @@ class IndexCurvatureEcho:
             self.partial_reply = b""
 
         # Send the current frame's value once the previous exchange is done.
-        value = str(int(round(curvature))).encode("ascii")
+        value = str(int(round(curvature or 0.0))).encode("ascii")
         self.arduino.write(value + b"\n")
         self.pending = value
         self.sent_at = now
+
+
+class VisionPressureLink:
+    """Arm the pressure sketch once and send the latest index curvature."""
+
+    def __init__(self, arduino):
+        self.arduino = arduino
+        self.state = "waiting"
+        self.partial_reply = b""
+        self.next_write = 0.0
+        self.deadline = time.monotonic() + VISION_STARTUP_TIMEOUT_S
+
+    def update(self, curvature):
+        available = self.arduino.in_waiting
+        if available:
+            received = self.partial_reply + self.arduino.read(available)
+            replies = received.split(b"\n")
+            self.partial_reply = replies.pop()
+            for reply in replies:
+                message = reply.strip().decode("ascii", errors="replace")
+                if not message:
+                    continue
+                print(f"Arduino: {message}")
+                if message == "VISION_READY":
+                    if self.state == "active":
+                        raise RuntimeError("Arduino restarted. Restart live control to arm it again.")
+                    if self.state == "waiting":
+                        self.state = "ready"
+                elif message == "VISION_ARMED" and self.state == "arming":
+                    self.state = "active"
+                    self.next_write = 0.0
+                elif message in ("VISION_REJECTED", "VISION_STOPPED"):
+                    raise RuntimeError("Arduino pressure control stopped. See the Arduino messages above.")
+
+        now = time.monotonic()
+        if self.state != "active" and now >= self.deadline:
+            raise RuntimeError("Arduino did not arm. Check the USB port and the pressure sketch.")
+        if self.state == "ready":
+            self.arduino.write(b"V\n")
+            self.state = "arming"
+        elif self.state == "waiting" and now >= self.next_write:
+            self.arduino.write(b"?\n")
+            self.next_write = now + 0.5
+        elif self.state == "active" and now >= self.next_write:
+            if curvature is None or not math.isfinite(curvature) or curvature < 0:
+                self.arduino.write(b"N\n")
+            else:
+                self.arduino.write(f"C,{curvature:.3f}\n".encode("ascii"))
+            self.next_write = now + VISION_UPDATE_S
+
+    def stop(self):
+        try:
+            self.arduino.write(b"x\n")
+        except serial.SerialException:
+            # The Arduino watchdog also stops the pump if USB drops out.
+            pass
 
 
 def draw_hand(frame, landmarks):
@@ -125,6 +186,11 @@ def draw_hand(frame, landmarks):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Track finger curvature with MediaPipe.")
+    parser.add_argument("--port", default="/dev/cu.usbmodem1101", help="Arduino serial port")
+    parser.add_argument("--control", action="store_true", help="arm the pressure-control sketch")
+    args = parser.parse_args()
+
     options = HandLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=MODEL_PATH),
         running_mode=RunningMode.VIDEO,
@@ -134,29 +200,31 @@ def main():
         min_tracking_confidence=0.6
     )
 
-    #ARDUINOOOOOOOO
-    USB_PORT = "/dev/cu.usbmodem11301"
-    arduino = serial.Serial(
-        USB_PORT,  # replace with your actual port
-        baudrate=115200,
-        timeout=0,
-        write_timeout=0.02,
-    )
+    with ExitStack() as resources:
+        arduino = resources.enter_context(serial.Serial(
+            args.port,
+            baudrate=9600 if args.control else 115200,
+            timeout=0,
+            write_timeout=0.02,
+        ))
+        if args.control:
+            curvature_link = VisionPressureLink(arduino)
+        else:
+            time.sleep(2)
+            curvature_link = IndexCurvatureEcho(arduino)
 
-    time.sleep(2)
-    curvature_echo = IndexCurvatureEcho(arduino)
-    #######################################
+        cap = cv2.VideoCapture(0)
+        resources.callback(cv2.destroyAllWindows)
+        resources.callback(cap.release)
+        if not cap.isOpened():
+            raise RuntimeError("Cannot open webcam")
 
-    cap = cv2.VideoCapture(0)
-
-    if not cap.isOpened():
-        raise RuntimeError("Cannot open webcam")
-
-    # MediaPipe VIDEO mode requires increasing timestamps
-    start_time = time.monotonic()
-    last_timestamp = -1
-
-    with HandLandmarker.create_from_options(options) as landmarker:
+        landmarker = resources.enter_context(HandLandmarker.create_from_options(options))
+        if args.control:
+            resources.callback(curvature_link.stop)
+        # MediaPipe VIDEO mode requires increasing timestamps.
+        start_time = time.monotonic()
+        last_timestamp = -1
         while True:
             success, frame = cap.read()
 
@@ -182,16 +250,18 @@ def main():
                 image, timestamp
             )
 
-            index_curvature = 0.0  # Preserve the zero sent when no hand is detected.
-            if result.hand_landmarks:
+            index_curvature = None
+            coords = None
+            if result.hand_world_landmarks:
+                coords = np.array([
+                    [lm.x, lm.y, lm.z] for lm in result.hand_world_landmarks[0]
+                ])
+            if (
+                result.hand_landmarks and coords is not None
+                and coords.shape == (21, 3) and np.isfinite(coords).all()
+            ):
                 landmarks = result.hand_landmarks[0]
                 draw_hand(frame, landmarks)
-
-                # Prefer world landmarks for 3D joint angles
-                coords = np.array([
-                    [lm.x, lm.y, lm.z]
-                    for lm in result.hand_world_landmarks[0]
-                ])
 
                 for i, (finger, (a, b, c)) in enumerate(JOINTS.items()):
                     # Original joint angle calculation
@@ -240,17 +310,12 @@ def main():
                     0.8, (0, 0, 255), 2
                 )
 
-            curvature_echo.update(index_curvature)
+            curvature_link.update(index_curvature)
             cv2.imshow("Robotic Hand Tracking", frame)
 
             # Press Q to quit
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
-            
-
-    cap.release()
-    cv2.destroyAllWindows()
-    arduino.close()
 
 
 if __name__ == "__main__":
