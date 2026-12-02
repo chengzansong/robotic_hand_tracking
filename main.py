@@ -13,7 +13,7 @@ from curvature_calculation import finger_curvature
 
 MODEL_PATH = str(Path(__file__).with_name("hand_landmarker.task"))
 ECHO_TIMEOUT_S = 0.25
-VISION_UPDATE_S = 0.05
+VISION_UPDATE_S = 0.06
 VISION_STARTUP_TIMEOUT_S = 15.0
 
 BaseOptions = mp.tasks.BaseOptions
@@ -105,7 +105,7 @@ class IndexCurvatureEcho:
 
 
 class VisionPressureLink:
-    """Arm the pressure sketch once and send the latest index curvature."""
+    """Arm the pressure sketch once and send the latest five finger curvatures."""
 
     def __init__(self, arduino):
         self.arduino = arduino
@@ -114,7 +114,7 @@ class VisionPressureLink:
         self.next_write = 0.0
         self.deadline = time.monotonic() + VISION_STARTUP_TIMEOUT_S
 
-    def update(self, curvature):
+    def update(self, curvatures):
         available = self.arduino.in_waiting
         if available:
             received = self.partial_reply + self.arduino.read(available)
@@ -133,8 +133,14 @@ class VisionPressureLink:
                 elif message == "VISION_ARMED" and self.state == "arming":
                     self.state = "active"
                     self.next_write = 0.0
-                elif message in ("VISION_REJECTED", "VISION_STOPPED"):
-                    raise RuntimeError("Arduino pressure control stopped. See the Arduino messages above.")
+                elif message == "VISION_STOPPED" and self.state != "stopped":
+                    self.state = "stopped"
+                    print("Pump control stopped. Hand tracking is still running. Restart to re-arm.")
+                elif message == "VISION_REJECTED" and self.state != "stopped":
+                    raise RuntimeError("Arduino rejected pressure control. See the Arduino messages above.")
+
+        if self.state == "stopped":
+            return
 
         now = time.monotonic()
         if self.state != "active" and now >= self.deadline:
@@ -146,10 +152,13 @@ class VisionPressureLink:
             self.arduino.write(b"?\n")
             self.next_write = now + 0.5
         elif self.state == "active" and now >= self.next_write:
-            if curvature is None or not math.isfinite(curvature) or curvature < 0:
+            if curvatures is None or any(
+                not math.isfinite(value) or value < 0 for value in curvatures.values()
+            ):
                 self.arduino.write(b"N\n")
             else:
-                self.arduino.write(f"C,{curvature:.3f}\n".encode("ascii"))
+                values = ",".join(f"{curvatures[finger]:.4g}" for finger in FINGERS)
+                self.arduino.write(f"F,{values}\n".encode("ascii"))
             self.next_write = now + VISION_UPDATE_S
 
     def stop(self):
@@ -187,7 +196,7 @@ def draw_hand(frame, landmarks):
 
 def main():
     parser = argparse.ArgumentParser(description="Track finger curvature with MediaPipe.")
-    parser.add_argument("--port", default="/dev/cu.usbmodem1101", help="Arduino serial port")
+    parser.add_argument("--port", default="/dev/cu.usbmodem11401", help="Arduino serial port")
     parser.add_argument("--control", action="store_true", help="arm the pressure-control sketch")
     args = parser.parse_args()
 
@@ -250,7 +259,7 @@ def main():
                 image, timestamp
             )
 
-            index_curvature = None
+            curvatures = {}
             coords = None
             if result.hand_world_landmarks:
                 coords = np.array([
@@ -273,8 +282,9 @@ def main():
                     finger_points = coords[list(FINGERS[finger])]
                     curvature = finger_curvature(finger_points)
 
-                    if finger == "Index":
-                        index_curvature = curvature
+                    if finger == "Thumb":
+                        curvature *= 1.9
+                    curvatures[finger] = curvature
 
                     # Display joint angle
                     cv2.putText(
@@ -310,7 +320,10 @@ def main():
                     0.8, (0, 0, 255), 2
                 )
 
-            curvature_link.update(index_curvature)
+            if args.control:
+                curvature_link.update(curvatures or None)
+            else:
+                curvature_link.update(curvatures.get("Index"))
             cv2.imshow("Robotic Hand Tracking", frame)
 
             # Press Q to quit
