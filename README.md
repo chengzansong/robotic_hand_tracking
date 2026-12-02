@@ -39,15 +39,15 @@ Open the sketch for your task in Arduino IDE and select your board and serial po
 
 The wire order and the serial packet order are both thumb, index, middle, ring, pinky.
 
-- HX710B DOUT pins: `A5`, `D7`, `D3`, `A1`, `A3`.
-- HX710B SCK pins: `A4`, `D8`, `D2`, `A0`, `A2`.
-- MOSFET PWM input pins: `D6`, `D9`, `D5`, `D11`, `D10`.
+- HX710B DOUT pins: `A5`, `D7`, `D3`, `A3`, `A1`.
+- HX710B SCK pins: `A4`, `D8`, `D2`, `A2`, `A0`.
+- MOSFET PWM input pins: `D6`, `D9`, `D5`, `D10`, `D11`.
 
-Live testing currently uses the index, middle, and pinky channels selected in `LIVE_TEST_FINGERS`. Keep their chambers open to room air at startup so the sensors can zero. In Serial Monitor at 9600 baud with New Line selected, `z` zeros all enabled channels. While the pumps are disarmed, use `f 1` (thumb), `f 2` (index), `f 3` (middle), `f 4` (ring), or `f 5` (pinky) to choose a sensor for diagnostics and `Z` to zero just that vented sensor. To restore five-finger live control, set `CONTROL_ALL_FINGERS` to `true` and upload again.
+Live testing currently uses the index, middle, and ring channels selected in `LIVE_TEST_FINGERS`. Keep their chambers open to room air at startup so the sensors can zero. In Serial Monitor at 9600 baud with New Line selected, `z` zeros all enabled channels. While the pumps are disarmed, use `f 1` (thumb), `f 2` (index), `f 3` (middle), `f 4` (ring), or `f 5` (pinky) to choose a sensor for diagnostics and `Z` to zero just that vented sensor. To restore five-finger live control, set `CONTROL_ALL_FINGERS` to `true` and upload again.
 
 Use `c <kPa>` to measure the selected sensor's scale against a reference and `b` for its 3 kPa bench test after calibration. All five entries in `VERIFIED_SENSOR_COUNTS_PER_KPA` currently use `+1000000` counts/kPa. The thumb uses the ring's configured value as a provisional scale. Copy each sensor's measured signed scale into the sketch to keep it across resets. After zeroing or calibrating, the sketch reports the sensor's estimated range and configured cutoff. The estimate uses the vented zero and signed scale, and the channel can arm only when its range exceeds its own cutoff.
 
-In live mode, the Arduino reports `P,finger,target_kPa,measured_kPa,pwm` for armed channels and echoes `F,thumb,index,middle,ring,pinky` in inverse meters when five-finger control is enabled. Each channel maps 0–30 m⁻¹ linearly from 0 kPa to its own software cutoff. Edit the five `*_PRESSURE_CUTOFF_KPA` constants in the sketch to set these limits. The cutoffs are 4.5 kPa for the thumb, 8.5 kPa for the index, middle, and ring fingers, and 9 kPa for the pinky. At full curl, each pump pauses about 0.1 kPa below its cutoff and resumes about 0.2 kPa below it. The pump can stay on below its target while you vent the finger and pressure stays flat or falls. Invalid or missing sensor readings, loss of serial commands, and readings below −0.25 kPa disarm all pumps.
+In live mode, the Arduino reports `P,finger,target_kPa,measured_kPa,pwm` for armed channels and echoes `F,thumb,index,middle,ring,pinky` in inverse meters when five-finger control is enabled. Each channel maps 0–30 m⁻¹ linearly from 0 kPa to its own software cutoff. Edit the five `*_PRESSURE_CUTOFF_KPA` constants in the sketch to set these limits. The cutoffs are 4.5 kPa for the thumb, 8.5 kPa for the index, middle, and ring fingers, and 9 kPa for the pinky. At full curl, each pump pauses about 0.1 kPa below its cutoff and resumes about 0.2 kPa below it. The pump can stay on below its target while you vent the finger and pressure stays flat or falls, including below the vented baseline. Invalid or missing sensor readings and loss of serial commands disarm all pumps.
 
 ## Controls
 

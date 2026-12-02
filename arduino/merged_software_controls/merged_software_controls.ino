@@ -46,17 +46,17 @@
 // ---------------- CHANGE THESE to match your wiring ----------------
 const uint8_t NUM_SENSORS = 5;
 // All arrays use thumb, index, middle, ring, pinky order.
-const uint8_t DATA_PINs[NUM_SENSORS] = {A5, 7, 3, A1, A3};
-const uint8_t CLOCK_PINs[NUM_SENSORS] = {A4, 8, 2, A0, A2};
-const int motorPins[NUM_SENSORS] = {6, 9, 5, 11, 10};
+const uint8_t DATA_PINs[NUM_SENSORS] = {A5, 7, 3, A3, A1};
+const uint8_t CLOCK_PINs[NUM_SENSORS] = {A4, 8, 2, A2, A0};
+const int motorPins[NUM_SENSORS] = {6, 9, 5, 10, 11};
 const char *const FINGER_NAMES[NUM_SENSORS] = {"thumb", "index", "middle", "ring", "pinky"};
 const uint8_t INDEX_FINGER = 1;
-const uint8_t PINKY_FINGER = 4;
+const uint8_t RING_FINGER = 3;
 // -------------------------------------------------------------------
 
 // Test channels in thumb-to-pinky order. Set CONTROL_ALL_FINGERS to use all five.
 const bool CONTROL_ALL_FINGERS = false;
-const bool LIVE_TEST_FINGERS[NUM_SENSORS] = {false, true, true, false, true};
+const bool LIVE_TEST_FINGERS[NUM_SENSORS] = {false, true, true, true, false};
 
 // Per-finger software cutoffs and full-bend pressure targets, in kPa.
 const float THUMB_PRESSURE_CUTOFF_KPA = 4.5f;
@@ -81,7 +81,6 @@ const uint32_t VISION_COMMAND_TIMEOUT_MS = 400;
 const float VERIFIED_SENSOR_COUNTS_PER_KPA[NUM_SENSORS] = {1000000.0f, 1000000.0f, 1000000.0f, 1000000.0f, 1000000.0f};
 const int BENCH_PUMP_PWM = 120;  // Bench duty while filling, 1–255 to enable
 const float PRESSURE_DEADBAND_KPA = 0.10f;
-const float MIN_VALID_PRESSURE_KPA = -0.25f;  // Allow a small offset around vented zero.
 const uint32_t BENCH_SENSOR_TIMEOUT_MS = 150;
 const uint32_t BENCH_TELEMETRY_INTERVAL_MS = 100;
 
@@ -127,7 +126,7 @@ struct FingerChannel {
 };
 
 FingerChannel channels[NUM_SENSORS];
-uint8_t diagnosticFinger = CONTROL_ALL_FINGERS ? INDEX_FINGER : PINKY_FINGER;
+uint8_t diagnosticFinger = CONTROL_ALL_FINGERS ? INDEX_FINGER : RING_FINGER;
 uint8_t nextReportFinger = 0;
 bool benchActive = false;
 bool benchUsesVision = false;
@@ -578,11 +577,6 @@ void updateBench() {
       stopBench(F("Invalid pressure reading. Pumps off."), finger);
       return;
     }
-    if (pressureKPa < MIN_VALID_PRESSURE_KPA) {
-      stopBench(F("Pressure below vented baseline. Check zero and sensor. Pumps off."), finger);
-      return;
-    }
-
     channel.measuredKPa = pressureKPa;
     // Leave headroom below the cutoff. Even above the cutoff, stay armed so
     // the pump can resume once pressure drops below the restart threshold.
